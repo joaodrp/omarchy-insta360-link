@@ -39,6 +39,12 @@ yay -S open-360-link-bin
 omarchy plugin add https://github.com/joaodrp/omarchy-insta360-link.git --enable
 ```
 
+To remove the plugin:
+
+```sh
+omarchy plugin remove io.github.joaodrp.insta360-link
+```
+
 ## Bar icon
 
 The icon reflects your active mode and camera state:
