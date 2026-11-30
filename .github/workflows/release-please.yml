@@ -1,0 +1,37 @@
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # The tag and the manifest have to agree, or the marketplace lists a
+      # version the release does not match. Checked here because a tag this
+      # workflow creates triggers no other workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.release_created
+        with:
+          ref: ${{ steps.release.outputs.tag_name }}
+
+      - name: Tag matches manifest version
+        if: steps.release.outputs.release_created
+        env:
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          tag="${TAG#v}"
+          manifest=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
+          echo "tag=$tag manifest=$manifest"
+          test "$tag" = "$manifest"
