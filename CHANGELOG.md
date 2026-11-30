@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.0...v0.1.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* enforce privacy lock and validate settings in panel ([c07e8d3](https://github.com/joaodrp/omarchy-insta360-link/commit/c07e8d37768eb532b7a419d28d741e949385868c))
+* validate device arg and JSON assembly in state.sh ([3dc894d](https://github.com/joaodrp/omarchy-insta360-link/commit/3dc894d5682b9673d015d5a58506b6993fb2235e))
+
 ## 0.1.0 (2026-11-30)
 
 
