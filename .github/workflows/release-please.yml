@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
@@ -25,6 +26,7 @@ jobs:
         if: steps.release.outputs.release_created
         with:
           ref: ${{ steps.release.outputs.tag_name }}
+          persist-credentials: false
 
       - name: Tag matches manifest version
         if: steps.release.outputs.release_created

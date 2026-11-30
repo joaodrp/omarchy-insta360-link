@@ -31,8 +31,9 @@ for key in REQUIRED:
         fail(f"manifest.json is missing the required field {key!r}")
 
 for kind, entry in manifest.get("entryPoints", {}).items():
-    if not (ROOT / entry).is_file():
-        fail(f"entryPoints.{kind} names {entry!r}, which does not exist")
+    entry_path = (ROOT / entry).resolve()
+    if not entry_path.is_relative_to(ROOT) or not entry_path.is_file():
+        fail(f"entryPoints.{kind} names {entry!r}, which does not exist inside the repo")
 
 widget = manifest.get("barWidget", {})
 schema = {item["key"]: item for item in widget.get("schema", [])}
@@ -68,14 +69,17 @@ for key in documented - set(schema):
 # The panel reads each setting by string key, and its fallback is the
 # manifest default typed again. A key that is read but not declared, or
 # declared with one default and read with another, is a silent divergence.
-panel = (ROOT / manifest["entryPoints"]["barWidget"]).read_text()
-for key, default in re.findall(r'root\.setting\("([a-zA-Z]+)",\s*([^)]+)\)', panel):
-    if key not in schema:
-        fail(f"Panel.qml reads setting {key!r}, which manifest.json does not declare")
-        continue
-    if json.loads(default) != defaults[key]:
-        fail(f"Panel.qml falls back to {default} for {key!r}; manifest.json says "
-             f"{defaults[key]!r}")
+panel_entry = manifest.get("entryPoints", {}).get("barWidget", "")
+panel_path = (ROOT / panel_entry).resolve() if panel_entry else None
+if panel_path and panel_path.is_relative_to(ROOT) and panel_path.is_file():
+    panel = panel_path.read_text()
+    for key, default in re.findall(r'root\.setting\("([a-zA-Z]+)",\s*([^)]+)\)', panel):
+        if key not in schema:
+            fail(f"Panel.qml reads setting {key!r}, which manifest.json does not declare")
+            continue
+        if json.loads(default) != defaults[key]:
+            fail(f"Panel.qml falls back to {default} for {key!r}; manifest.json says "
+                 f"{defaults[key]!r}")
 
 if errors:
     for line in errors:
