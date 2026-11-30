@@ -16,7 +16,44 @@ Panel {
   implicitHeight: button.implicitHeight
 
   // --------------------------------------------------------------- settings
-  readonly property string deviceArg: String(root.setting("device", "") || "")
+  function sanitizeDeviceArg(raw) {
+    var s = String(raw || "").trim()
+    if (s === "" || s.length > 128) return ""
+    return /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(s) ? s : ""
+  }
+
+  function isValidFraming(v) {
+    return v === "head" || v === "half-body" || v === "whole-body"
+  }
+
+  function isValidAudioMode(v) {
+    for (var i = 0; i < audioOptions.length; i++) {
+      if (audioOptions[i].value === v) return true
+    }
+    return false
+  }
+
+  function modeOptionFor(apiOrCli) {
+    for (var i = 0; i < modeOptions.length; i++) {
+      if (modeOptions[i].api === apiOrCli || modeOptions[i].cli === apiOrCli) return modeOptions[i]
+    }
+    return null
+  }
+
+  function clampInt(v, minVal, maxVal) {
+    if (typeof v !== "number" || !isFinite(v)) return null
+    return Math.max(minVal, Math.min(maxVal, Math.round(v)))
+  }
+
+  function sanitizeText(raw, maxLen) {
+    return String(raw || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, maxLen)
+  }
+
+  function sanitizePresetName(raw) {
+    return sanitizeText(raw, 32)
+  }
+
+  readonly property string deviceArg: sanitizeDeviceArg(root.setting("device", ""))
   readonly property int pollSeconds: Math.max(0, Math.min(60, Number(root.setting("pollSeconds", 10)) || 0))
   readonly property string stateScript: decodeURIComponent(String(Qt.resolvedUrl("state.sh")).replace(/^file:\/\//, ""))
   onDeviceArgChanged: refreshState()
@@ -49,9 +86,9 @@ Panel {
   property string videoModeName: "Normal"
   readonly property string framingStyle: {
     var saved = String(root.setting("framingStyle", "") || "")
-    if (saved === "head" || saved === "half-body" || saved === "whole-body") return saved
+    if (isValidFraming(saved)) return saved
     var ap = root.activePreset >= 0 ? root.savedPresets[root.activePreset] : null
-    if (ap && ap.framing) return String(ap.framing)
+    if (ap && isValidFraming(ap.framing)) return ap.framing
     return "half-body"
   }
   property int zoomValue: 100               // 100..400 (1.0x..4.0x)
@@ -115,6 +152,32 @@ Panel {
     return (isNaN(v) || v < 0 || v >= 4) ? -1 : Math.round(v)
   }
   property int editingPreset: -1
+  function sanitizePreset(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    var modeOpt = modeOptionFor(raw.mode) || modeOptionFor(raw.cli) || modeOptions[0]
+    var out = {
+      name: sanitizePresetName(raw.name),
+      mode: modeOpt.api,
+      cli: modeOpt.cli,
+      label: modeOpt.label,
+      hasHwPreset: raw.hasHwPreset === true
+    }
+    if (isValidFraming(raw.framing)) out.framing = raw.framing
+    var zoom = clampInt(raw.zoom, 100, 400)
+    if (zoom !== null) out.zoom = zoom
+    if (typeof raw.hdr === "boolean") out.hdr = raw.hdr
+    if (typeof raw.mirror === "boolean") out.mirror = raw.mirror
+    if (typeof raw.gestures === "boolean") out.gestures = raw.gestures
+    var imgKeys = ["brightness", "contrast", "saturation", "sharpness"]
+    for (var i = 0; i < imgKeys.length; i++) {
+      var clamped = clampInt(raw[imgKeys[i]], 0, 100)
+      if (clamped !== null) out[imgKeys[i]] = clamped
+    }
+    if (isValidAudioMode(raw.audioMode)) out.audioMode = raw.audioMode
+    if (typeof raw.aiDenoise === "boolean") out.aiDenoise = raw.aiDenoise
+    return out
+  }
+
   readonly property var savedPresets: {
     var raw = String(root.setting("presets", "") || "")
     if (!raw) return [null, null, null, null]
@@ -122,7 +185,7 @@ Panel {
       var parsed = JSON.parse(raw)
       if (Array.isArray(parsed)) {
         var out = [null, null, null, null]
-        for (var i = 0; i < 4 && i < parsed.length; i++) out[i] = parsed[i] || null
+        for (var i = 0; i < 4 && i < parsed.length; i++) out[i] = sanitizePreset(parsed[i])
         return out
       }
     } catch (e) {}
@@ -185,8 +248,8 @@ Panel {
     var updates = { presets: JSON.stringify(list) }
     if (root.activePreset === slot) updates.activePreset = -1
     persistSettings(updates)
-    if (root.connected && root.hasGimbal) {
-      runCtl(["preset", "delete", String(slot)])
+    if (root.connected && !root.privacyMode && root.hasGimbal) {
+      runCtl(["preset", "delete", String(slot)], "", "preset:" + slot)
     }
     flashBanner("Cleared P" + (slot + 1))
     keyCatcher.forceActiveFocus()
@@ -194,37 +257,38 @@ Panel {
 
   function savePreset(slot, customName) {
     if (slot < 0 || slot >= 4) return
-    if (!root.connected) {
+    if (!root.connected || root.privacyMode) {
       root.editingPreset = -1
-      flashBanner("Camera disconnected")
+      flashBanner(!root.connected ? "Camera disconnected" : "Unlock privacy first")
       keyCatcher.forceActiveFocus()
       return
     }
     var list = savedPresets.slice()
     var prev = list[slot]
     var finalName = customName !== undefined
-      ? String(customName).trim()
-      : ((prev && prev.name) ? String(prev.name).trim() : "")
+      ? sanitizePresetName(customName)
+      : ((prev && prev.name) ? sanitizePresetName(prev.name) : "")
     var saveHwGimbal = root.hasGimbal && root.videoMode === "Normal"
     if (saveHwGimbal) {
-      runCtl(["preset", "save", String(slot)])
+      runCtl(["preset", "save", String(slot)], "", "preset:" + slot)
     }
+    var modeOpt = modeOptionFor(root.videoMode) || modeOptions[0]
     list[slot] = {
       name: finalName,
-      mode: root.videoMode,
-      cli: modeCliFor(root.videoMode),
-      label: root.videoModeName,
-      framing: root.framingStyle,
-      zoom: root.zoomValue,
+      mode: modeOpt.api,
+      cli: modeOpt.cli,
+      label: modeOpt.label,
+      framing: isValidFraming(root.framingStyle) ? root.framingStyle : "half-body",
+      zoom: clampInt(root.zoomValue, 100, 400) || 100,
       hasHwPreset: saveHwGimbal,
       hdr: root.hdrEnabled,
       mirror: root.mirrorEnabled,
       gestures: root.gesturesEnabled,
-      brightness: root.imgBrightness,
-      contrast: root.imgContrast,
-      saturation: root.imgSaturation,
-      sharpness: root.imgSharpness,
-      audioMode: root.audioMode,
+      brightness: clampInt(root.imgBrightness, 0, 100),
+      contrast: clampInt(root.imgContrast, 0, 100),
+      saturation: clampInt(root.imgSaturation, 0, 100),
+      sharpness: clampInt(root.imgSharpness, 0, 100),
+      audioMode: isValidAudioMode(root.audioMode) ? root.audioMode : "voice-focus",
       aiDenoise: root.aiDenoiseEnabled
     }
     root.editingPreset = -1
@@ -234,7 +298,7 @@ Panel {
   }
 
   function recallPreset(slot) {
-    if (!root.connected || slot < 0 || slot >= 4) return
+    if (!root.connected || root.privacyMode || slot < 0 || slot >= 4) return
     var p = savedPresets[slot]
     if (!p) {
       openPresetEditor(slot)
@@ -242,38 +306,36 @@ Panel {
     }
     root.editingPreset = -1
     var recallUpdates = { activePreset: slot }
-    if (p.framing) recallUpdates.framingStyle = p.framing
+    if (isValidFraming(p.framing)) recallUpdates.framingStyle = p.framing
     persistSettings(recallUpdates)
-    _unlockPrivacyIfNeeded()
-    var targetMode = p.mode || "Normal"
-    if (p.cli) {
-      root.videoMode = targetMode
-      root.videoModeName = p.label || targetMode
-      runCtl(["system", "feature", "auto-tracking", targetMode === "AutoTracking" ? "true" : "false"])
-      runCtl(["mode", "set", p.cli])
-    }
-    if ((targetMode === "AutoTracking" || targetMode === "AutoFraming") && p.framing) {
-      runCtl(["tracking", "style", p.framing])
+    var modeOpt = modeOptionFor(p.mode) || modeOptionFor(p.cli) || modeOptions[0]
+    var targetMode = modeOpt.api
+    root.videoMode = targetMode
+    root.videoModeName = modeOpt.label
+    runCtl(["system", "feature", "auto-tracking", targetMode === "AutoTracking" ? "true" : "false"], "", "mode:track")
+    runCtl(["mode", "set", modeOpt.cli], "", "mode:set")
+    if ((targetMode === "AutoTracking" || targetMode === "AutoFraming") && isValidFraming(p.framing)) {
+      runCtl(["tracking", "style", p.framing], "", "tracking:style")
     } else if (targetMode === "Normal" && root.hasGimbal && p.hasHwPreset) {
       // Recall onboard hardware slot (restores physical gimbal pan/tilt natively)
-      runCtl(["preset", "recall", String(slot)])
+      runCtl(["preset", "recall", String(slot)], "", "preset:recall")
     }
-    if (typeof p.zoom === "number") {
-      var clamped = Math.max(100, Math.min(400, Math.round(p.zoom)))
-      root.zoomValue = clamped
-      runCtl(["ptz", "zoom", String(clamped)])
+    var zoom = clampInt(p.zoom, 100, 400)
+    if (zoom !== null) {
+      root.zoomValue = zoom
+      runCtl(["ptz", "zoom", String(zoom)], "", "ptz:zoom")
     }
     if (typeof p.hdr === "boolean" && p.hdr !== root.hdrEnabled) {
       root.hdrEnabled = p.hdr
-      runCtl(["system", "feature", "hdr", p.hdr ? "true" : "false"])
+      runCtl(["system", "feature", "hdr", p.hdr ? "true" : "false"], "", "feature:hdr")
     }
     if (typeof p.mirror === "boolean" && p.mirror !== root.mirrorEnabled) {
       root.mirrorEnabled = p.mirror
-      runCtl(["system", "feature", "horizontal-mirror", p.mirror ? "true" : "false"])
+      runCtl(["system", "feature", "horizontal-mirror", p.mirror ? "true" : "false"], "", "feature:horizontal-mirror")
     }
     if (typeof p.gestures === "boolean" && p.gestures !== root.gesturesEnabled) {
       root.gesturesEnabled = p.gestures
-      runCtl(["system", "feature", "all-gestures", p.gestures ? "true" : "false"])
+      runCtl(["system", "feature", "all-gestures", p.gestures ? "true" : "false"], "", "feature:all-gestures")
     }
     var imgArgs = ["image", "set"]
     var imgChanged = false
@@ -285,20 +347,21 @@ Panel {
     ]
     for (var fi = 0; fi < imgFields.length; fi++) {
       var spec = imgFields[fi]
-      if (typeof p[spec[0]] === "number" && p[spec[0]] !== root[spec[1]]) {
-        root[spec[1]] = p[spec[0]]
-        imgArgs.push(spec[2], String(p[spec[0]]))
+      var val = clampInt(p[spec[0]], 0, 100)
+      if (val !== null && val !== root[spec[1]]) {
+        root[spec[1]] = val
+        imgArgs.push(spec[2], String(val))
         imgChanged = true
       }
     }
-    if (imgChanged) runCtl(imgArgs)
-    if (p.audioMode && root.supportsAudioModes && p.audioMode !== root.audioMode) {
+    if (imgChanged) runCtl(imgArgs, "", "img:batch")
+    if (isValidAudioMode(p.audioMode) && root.supportsAudioModes && p.audioMode !== root.audioMode) {
       root.audioMode = p.audioMode
-      runCtl(["audio", "mode", p.audioMode])
+      runCtl(["audio", "mode", p.audioMode], "", "audio:mode")
     }
     if (typeof p.aiDenoise === "boolean" && root.supportsAiDenoise && p.aiDenoise !== root.aiDenoiseEnabled) {
       root.aiDenoiseEnabled = p.aiDenoise
-      runCtl(["audio", "denoise", p.aiDenoise ? "true" : "false"])
+      runCtl(["audio", "denoise", p.aiDenoise ? "true" : "false"], "", "audio:denoise")
     }
     flashBanner(presetDisplayName(slot))
   }
@@ -328,7 +391,7 @@ Panel {
   function refreshState() {
     if (stateProc.running) return
     stateProc._launchGen = root._stateGen
-    stateProc.command = ["bash", root.stateScript, root.deviceArg]
+    stateProc.command = ["bash", "--", root.stateScript, root.deviceArg]
     stateProc.running = true
   }
 
@@ -366,7 +429,7 @@ Panel {
         var caps = cam.capabilities || {}
         var ptz = info.ptz_version || {}
 
-        root.cameraName = cam.name || "Insta360 Link"
+        root.cameraName = root.sanitizeText(cam.name, 64) || "Insta360 Link"
         root.hasGimbal = caps.has_physical_gimbal !== false
         root.supportsAudioModes = caps.support_audio_capture_mode !== false
         root.supportsAiDenoise = caps.support_ai_denoise !== false
@@ -381,16 +444,20 @@ Panel {
         if (typeof ptz.pan === "number") root.panAngle = ptz.pan
         if (typeof ptz.tilt === "number") root.tiltAngle = ptz.tilt
 
-        var exts = info.extend_functions || []
+        var exts = Array.isArray(info.extend_functions) ? info.extend_functions : null
         var autoTrackBit = false
-        for (var i = 0; i < exts.length; i++) {
-          var pair = exts[i]
-          if (!pair || pair.length < 2) continue
-          if (pair[0] === "Hdr") root.hdrEnabled = pair[1] === true
-          else if (pair[0] === "HorizontalMirror") root.mirrorEnabled = pair[1] === true
-          else if (pair[0] === "AllGestures") root.gesturesEnabled = pair[1] === true
-          else if (pair[0] === "UltimatePrivacyMode") root.privacyMode = pair[1] === true
-          else if (pair[0] === "AutoTracking") autoTrackBit = pair[1] === true
+        var privacyBit = false
+        if (exts) {
+          for (var i = 0; i < exts.length; i++) {
+            var pair = exts[i]
+            if (!pair || pair.length < 2) continue
+            if (pair[0] === "Hdr") root.hdrEnabled = pair[1] === true
+            else if (pair[0] === "HorizontalMirror") root.mirrorEnabled = pair[1] === true
+            else if (pair[0] === "AllGestures") root.gesturesEnabled = pair[1] === true
+            else if (pair[0] === "UltimatePrivacyMode") privacyBit = pair[1] === true
+            else if (pair[0] === "AutoTracking") autoTrackBit = pair[1] === true
+          }
+          root.privacyMode = privacyBit
         }
 
         // Link 2 Pro reports video_mode="Normal" when idle even with AutoTracking enabled.
@@ -475,21 +542,27 @@ Panel {
   }
 
   // -------------------------------------------------------- command queue
+  readonly property int maxCmdQueue: 16
   property var _cmdQueue: []
+  property bool _privacyPending: false
 
   function ctlCommand(subArgs) {
     var cmd = ["timeout", "5", "open-360-link-ctl", "--json"]
     if (root.deviceArg !== "") {
-      cmd.push("--device")
-      cmd.push(root.deviceArg)
+      cmd.push("--device=" + root.deviceArg)
     }
     for (var i = 0; i < subArgs.length; i++) cmd.push(String(subArgs[i]))
     return cmd
   }
 
-  function runCtl(subArgs, bannerText, coalesceKey) {
+  function runCtl(subArgs, bannerText, coalesceKey, onDone) {
     root._stateGen += 1
-    var entry = { cmd: ctlCommand(subArgs), banner: bannerText || "", key: coalesceKey || "" }
+    var entry = {
+      cmd: ctlCommand(subArgs),
+      banner: bannerText || "",
+      key: coalesceKey || "",
+      onDone: typeof onDone === "function" ? onDone : null
+    }
     if (entry.key !== "") {
       for (var i = _cmdQueue.length - 1; i >= 0; i--) {
         if (_cmdQueue[i].key === entry.key) {
@@ -498,6 +571,17 @@ Panel {
           return
         }
       }
+    }
+    while (_cmdQueue.length >= maxCmdQueue) {
+      var dropIdx = 0
+      for (var j = 0; j < _cmdQueue.length; j++) {
+        if (_cmdQueue[j].key !== "privacy:feature" && _cmdQueue[j].key !== "privacy:set") {
+          dropIdx = j
+          break
+        }
+      }
+      var dropped = _cmdQueue.splice(dropIdx, 1)[0]
+      if (dropped && dropped.onDone) dropped.onDone(false)
     }
     _cmdQueue.push(entry)
     _drainQueue()
@@ -508,6 +592,7 @@ Panel {
     var next = _cmdQueue.shift()
     root.busy = true
     cmdProc._banner = next.banner
+    cmdProc._onDone = next.onDone
     cmdProc.command = next.cmd
     cmdProc.running = true
   }
@@ -515,14 +600,19 @@ Panel {
   Process {
     id: cmdProc
     property string _banner: ""
+    property var _onDone: null
     stdout: StdioCollector { id: cmdOut }
     onExited: function(exitCode, exitStatus) {
       root.busy = false
-      if (exitCode !== 0) {
+      var ok = exitCode === 0
+      var cb = cmdProc._onDone
+      cmdProc._onDone = null
+      if (!ok) {
         root.flashBanner("Command failed")
       } else if (cmdProc._banner !== "") {
         root.flashBanner(cmdProc._banner)
       }
+      if (typeof cb === "function") cb(ok)
       if (root._cmdQueue.length > 0) {
         root._drainQueue()
       } else {
@@ -545,7 +635,7 @@ Panel {
   property var _pendingPtz: null
 
   function sendGimbalMove(panDir, panSpeed, tiltDir, tiltSpeed) {
-    if (!root.connected || !root.hasGimbal) return
+    if (!root.connected || root.privacyMode || !root.hasGimbal) return
     if (panSpeed > 0 || tiltSpeed > 0) root.clearActivePreset()
     var args = [
       "ptz", "move",
@@ -602,32 +692,24 @@ Panel {
   }
 
   // --------------------------------------------------------------- actions
-  function _unlockPrivacyIfNeeded() {
-    if (!root.privacyMode) return
-    root.privacyMode = false
-    runCtl(["system", "feature", "ultimate-privacy", "false"])
-    runCtl(["system", "privacy", "false"])
-  }
-
   function setMode(opt) {
-    if (!root.connected) return
-    if (!root.privacyMode && root.videoMode === opt.api) return
+    if (!root.connected || root.privacyMode) return
+    if (root.videoMode === opt.api) return
     root.clearActivePreset()
-    _unlockPrivacyIfNeeded()
     root.videoMode = opt.api
     root.videoModeName = opt.label
-    runCtl(["system", "feature", "auto-tracking", opt.api === "AutoTracking" ? "true" : "false"])
-    runCtl(["mode", "set", opt.cli], opt.label)
+    runCtl(["system", "feature", "auto-tracking", opt.api === "AutoTracking" ? "true" : "false"], "", "mode:track")
+    runCtl(["mode", "set", opt.cli], opt.label, "mode:set")
   }
 
   function toggleDeskView() {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode) return
     var target = root.videoMode === "DeskView" ? modeOptions[0] : modeOptions[2]
     setMode(target)
   }
 
   function setFraming(style) {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode || !isValidFraming(style)) return
     if (root.framingStyle !== style) {
       persistSettings({ framingStyle: style, activePreset: -1 })
     }
@@ -638,6 +720,7 @@ Panel {
   property int _pendingZoom: -1
 
   function queueLiveZoom(val) {
+    if (!root.connected || root.privacyMode) return
     var clamped = Math.max(100, Math.min(400, Math.round(val)))
     if (clamped === root.zoomValue && _pendingZoom < 0) return
     root.clearActivePreset()
@@ -661,7 +744,7 @@ Panel {
   }
 
   function setZoom(val) {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode) return
     var clamped = Math.max(100, Math.min(400, Math.round(val)))
     var hadPending = _pendingZoom >= 100
     _pendingZoom = -1
@@ -677,61 +760,69 @@ Panel {
   }
 
   function centerGimbal() {
-    if (!root.connected || !root.hasGimbal) return
-    _unlockPrivacyIfNeeded()
+    if (!root.connected || root.privacyMode || !root.hasGimbal) return
     if (root.trackingActive) {
-      runCtl(["ptz", "reset-bias"], "Framing centered")
+      runCtl(["ptz", "reset-bias"], "Framing centered", "ptz:center")
     } else {
       if (Math.abs(root.panAngle) > root.centerDeadzoneTenths || Math.abs(root.tiltAngle) > root.centerDeadzoneTenths) {
         root.clearActivePreset()
       }
-      runCtl(["ptz", "set", "--pan", "0", "--tilt", "0"], "Gimbal centered")
+      runCtl(["ptz", "set", "--pan", "0", "--tilt", "0"], "Gimbal centered", "ptz:center")
     }
   }
 
   function togglePrivacy() {
-    if (!root.connected || !root.supportsPrivacy) return
+    if (!root.connected || !root.supportsPrivacy || root._privacyPending) return
     var next = !root.privacyMode
     var val = next ? "true" : "false"
-    root.privacyMode = next
-    runCtl(["system", "feature", "ultimate-privacy", val])
-    runCtl(["system", "privacy", val], next ? "Privacy lock" : "Privacy unlocked")
-    if (!next && root.videoMode !== "Normal") {
-      if (root.videoMode === "AutoTracking") {
-        runCtl(["system", "feature", "auto-tracking", "true"])
+    root._privacyPending = true
+    runCtl(["system", "feature", "ultimate-privacy", val], "", "privacy:feature")
+    runCtl(
+      ["system", "privacy", val],
+      next ? "Privacy lock" : "Privacy unlocked",
+      "privacy:set",
+      function(ok) {
+        root._privacyPending = false
+        if (!ok) return
+        root.privacyMode = next
+        if (!next && root.videoMode !== "Normal") {
+          if (root.videoMode === "AutoTracking") {
+            runCtl(["system", "feature", "auto-tracking", "true"], "", "mode:track")
+          }
+          runCtl(["mode", "set", modeCliFor(root.videoMode)], "", "mode:set")
+          if (root.trackingActive && isValidFraming(root.framingStyle)) {
+            runCtl(["tracking", "style", root.framingStyle], "", "tracking:style")
+          }
+        }
       }
-      runCtl(["mode", "set", modeCliFor(root.videoMode)])
-      if (root.trackingActive && root.framingStyle) {
-        runCtl(["tracking", "style", root.framingStyle])
-      }
-    }
+    )
   }
 
   function toggleFeature(cliName, propName, label) {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode) return
     root.clearActivePreset()
     var next = !root[propName]
     root[propName] = next
-    runCtl(["system", "feature", cliName, next ? "true" : "false"], label + (next ? " on" : " off"))
+    runCtl(["system", "feature", cliName, next ? "true" : "false"], label + (next ? " on" : " off"), "feature:" + cliName)
   }
 
   function toggleAiDenoise() {
-    if (!root.connected || !root.supportsAiDenoise) return
+    if (!root.connected || root.privacyMode || !root.supportsAiDenoise) return
     root.clearActivePreset()
     var next = !root.aiDenoiseEnabled
     root.aiDenoiseEnabled = next
-    runCtl(["audio", "denoise", next ? "true" : "false"], "AI denoise " + (next ? "on" : "off"))
+    runCtl(["audio", "denoise", next ? "true" : "false"], "AI denoise " + (next ? "on" : "off"), "audio:denoise")
   }
 
   function setAudioMode(mode) {
-    if (!root.connected || !root.supportsAudioModes || root.audioMode === mode) return
+    if (!root.connected || root.privacyMode || !root.supportsAudioModes || !isValidAudioMode(mode) || root.audioMode === mode) return
     root.clearActivePreset()
     root.audioMode = mode
-    runCtl(["audio", "mode", mode], "Mic: " + mode.replace("-", " "))
+    runCtl(["audio", "mode", mode], "Mic: " + mode.replace("-", " "), "audio:mode")
   }
 
   function resetImageTuning() {
-    if (!root.connected || !root.imageTuned) return
+    if (!root.connected || root.privacyMode || !root.imageTuned) return
     root.clearActivePreset()
     root.imgBrightness = 50
     root.imgContrast = 50
@@ -744,14 +835,14 @@ Panel {
       "--contrast", "50",
       "--saturation", "50",
       "--sharpness", "50"
-    ], "Image reset")
+    ], "Image reset", "img:reset")
   }
 
   // Live throttled image parameter tuning
   property var _pendingImg: null
 
   function queueLiveImageParam(flag, propName, val) {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode) return
     var clamped = Math.max(0, Math.min(100, Math.round(val)))
     if (root[propName] === clamped && (_pendingImg === null || _pendingImg.flag !== flag)) return
     root.clearActivePreset()
@@ -775,7 +866,7 @@ Panel {
   }
 
   function setImageParam(flag, propName, val) {
-    if (!root.connected) return
+    if (!root.connected || root.privacyMode) return
     var clamped = Math.max(0, Math.min(100, Math.round(val)))
     var hadPending = _pendingImg !== null && _pendingImg.flag === flag
     _pendingImg = null
@@ -837,16 +928,20 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
-        if (root.connected && root.hasGimbal && (dx !== 0 || dy !== 0)) {
+        if (root.connected && !root.privacyMode && root.hasGimbal && (dx !== 0 || dy !== 0)) {
           root.nudgeGimbal(dx, dy)
         }
       }
       onTextKey: function(t) {
+        if (t === "p") {
+          root.togglePrivacy()
+          return
+        }
+        if (root.privacyMode) return
         if (t >= "1" && t <= "6") {
           var idx = parseInt(t, 10) - 1
           if (idx >= 0 && idx < root.modeOptions.length) root.setMode(root.modeOptions[idx])
-        } else if (t === "p") root.togglePrivacy()
-        else if (t === "c" || t === "r") root.centerGimbal()
+        } else if (t === "c" || t === "r") root.centerGimbal()
         else if (t === "d") root.toggleFeature("hdr", "hdrEnabled", "HDR")
         else if (t === "m") root.toggleFeature("horizontal-mirror", "mirrorEnabled", "Mirror")
         else if (t === "g") root.toggleFeature("all-gestures", "gesturesEnabled", "Gestures")
@@ -889,7 +984,7 @@ Panel {
               id: privacySwitch
               visible: root.connected && root.supportsPrivacy
               checked: !root.privacyMode
-              busy: root.busy
+              busy: root.busy || root._privacyPending
               foreground: root.fg
               accent: root.accent
               onToggled: root.togglePrivacy()
@@ -1314,7 +1409,7 @@ Panel {
                   width: Math.floor((parent.width - parent.spacing * 3) / 4)
                   text: root.presetDisplayName(index)
                   tooltipText: hasData
-                    ? (presetData.label + " · " + (presetData.zoom / 100).toFixed(1) + "×")
+                    ? (presetData.label + " · " + ((presetData.zoom || 100) / 100).toFixed(1) + "×")
                     : ("Empty · Click to save")
                   selected: (hasData && root.activePreset === index) || root.editingPreset === index
                   opacity: hasData || root.editingPreset === index ? 1.0 : 0.55
@@ -1340,6 +1435,7 @@ Panel {
               TextField {
                 id: presetNameInput
                 width: parent.width - savePresetBtn.implicitWidth - clearPresetBtn.implicitWidth - parent.spacing * 2
+                maximumLength: 32
                 placeholderText: root.editingPreset >= 0 ? ("Name P" + (root.editingPreset + 1) + "...") : ""
                 foreground: root.fg
                 accent: root.accent
