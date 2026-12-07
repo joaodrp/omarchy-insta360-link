@@ -713,9 +713,21 @@ Panel {
   }
 
   // --------------------------------------------------------------- actions
+  function reengageAutoFraming(bannerText) {
+    // Manual UVC zoom overrides Auto Framing's automatic crop; bouncing through
+    // Normal and resetting manual zoom hands framing zoom back to firmware.
+    root.zoomValue = 100
+    runCtl(["mode", "set", "normal"], "", "mode:bounce")
+    runCtl(["ptz", "zoom", "100"], "", "ptz:zoom")
+    runCtl(["mode", "set", "auto-framing"], bannerText || "Auto Frame reset", "mode:set")
+  }
+
   function setMode(opt) {
     if (!root.connected || root.privacyMode) return
-    if (root.videoMode === opt.api) return
+    if (root.videoMode === opt.api) {
+      if (opt.api === "AutoFraming") reengageAutoFraming("Auto Frame reset")
+      return
+    }
     root.clearActivePreset()
     root.videoMode = opt.api
     root.videoModeName = opt.label
@@ -783,7 +795,10 @@ Panel {
   function centerGimbal() {
     if (!root.connected || root.privacyMode || !root.hasGimbal) return
     if (root.trackingActive) {
-      runCtl(["ptz", "reset-bias"], "Framing centered", "ptz:center")
+      runCtl(["ptz", "reset-bias"], root.videoMode === "AutoFraming" ? "" : "Framing centered", "ptz:center")
+      if (root.videoMode === "AutoFraming") {
+        reengageAutoFraming("Framing reset")
+      }
     } else {
       if (Math.abs(root.panAngle) > root.centerDeadzoneTenths || Math.abs(root.tiltAngle) > root.centerDeadzoneTenths) {
         root.clearActivePreset()
