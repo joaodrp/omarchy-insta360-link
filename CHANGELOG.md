@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.1...v0.1.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* stop deriving privacyMode from UltimatePrivacyMode ([1dc77d6](https://github.com/joaodrp/omarchy-insta360-link/commit/1dc77d6772c8d56dbb20c86f7f190fb8f8407722))
+
 ## [0.1.1](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.0...v0.1.1) (2026-11-30)
 
 
