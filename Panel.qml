@@ -98,6 +98,7 @@ Panel {
   readonly property real hwDotY: Math.max(-1, Math.min(1, tiltAngle >= 0 ? (-tiltAngle / maxTiltUpTenths) : (-tiltAngle / maxTiltDownTenths)))
 
   property bool privacyMode: false
+  property bool _sawPrivacySleepFlag: false
   property bool streaming: false
   property bool hdrEnabled: false
   property bool mirrorEnabled: false
@@ -408,6 +409,8 @@ Panel {
       var raw = stateOut.text.trim()
       if (!raw) {
         root.connected = false
+        root.privacyMode = false
+        root._sawPrivacySleepFlag = false
         root.errorMessage = "Could not query camera state"
         return
       }
@@ -415,6 +418,8 @@ Panel {
         var data = JSON.parse(raw)
         if (!data.ok) {
           root.connected = false
+          root.privacyMode = false
+          root._sawPrivacySleepFlag = false
           root.missingCtl = data.missingCtl === true
           root.errorMessage = data.error || "No Insta360 Link camera detected"
           return
@@ -446,7 +451,6 @@ Panel {
 
         var exts = Array.isArray(info.extend_functions) ? info.extend_functions : null
         var autoTrackBit = false
-        var privacyBit = false
         if (exts) {
           for (var i = 0; i < exts.length; i++) {
             var pair = exts[i]
@@ -454,10 +458,22 @@ Panel {
             if (pair[0] === "Hdr") root.hdrEnabled = pair[1] === true
             else if (pair[0] === "HorizontalMirror") root.mirrorEnabled = pair[1] === true
             else if (pair[0] === "AllGestures") root.gesturesEnabled = pair[1] === true
-            else if (pair[0] === "UltimatePrivacyMode") privacyBit = pair[1] === true
             else if (pair[0] === "AutoTracking") autoTrackBit = pair[1] === true
           }
-          root.privacyMode = privacyBit
+        }
+
+        // UltimatePrivacyMode is a persistent hardware preference, not live sleep state.
+        // Infer active privacy sleep from DeviceStatus::PRIVACY_SLEEP when firmware reports
+        // it, and clear local lock state whenever a gimbal camera physically wakes up.
+        var statusFlags = Array.isArray(info.status_flags) ? info.status_flags : []
+        var privacySleepFlag = statusFlags.indexOf("PRIVACY_SLEEP") !== -1
+        if (privacySleepFlag) {
+          root._sawPrivacySleepFlag = true
+          root.privacyMode = true
+        } else if (root._sawPrivacySleepFlag) {
+          root.privacyMode = false
+        } else if (root.hasGimbal && typeof ptz.tilt === "number" && ptz.tilt > root.standbyTiltThreshold) {
+          root.privacyMode = false
         }
 
         // Link 2 Pro reports video_mode="Normal" when idle even with AutoTracking enabled.
@@ -535,7 +551,12 @@ Panel {
         var ptz = info.ptz_version
         if (ptz) {
           if (typeof ptz.pan === "number") root.panAngle = ptz.pan
-          if (typeof ptz.tilt === "number") root.tiltAngle = ptz.tilt
+          if (typeof ptz.tilt === "number") {
+            root.tiltAngle = ptz.tilt
+            if (root.hasGimbal && ptz.tilt > root.standbyTiltThreshold && root.privacyMode) {
+              root.privacyMode = false
+            }
+          }
         }
       } catch (e) {}
     }
@@ -575,7 +596,7 @@ Panel {
     while (_cmdQueue.length >= maxCmdQueue) {
       var dropIdx = 0
       for (var j = 0; j < _cmdQueue.length; j++) {
-        if (_cmdQueue[j].key !== "privacy:feature" && _cmdQueue[j].key !== "privacy:set") {
+        if (_cmdQueue[j].key !== "privacy:set") {
           dropIdx = j
           break
         }
@@ -776,7 +797,6 @@ Panel {
     var next = !root.privacyMode
     var val = next ? "true" : "false"
     root._privacyPending = true
-    runCtl(["system", "feature", "ultimate-privacy", val], "", "privacy:feature")
     runCtl(
       ["system", "privacy", val],
       next ? "Privacy lock" : "Privacy unlocked",
