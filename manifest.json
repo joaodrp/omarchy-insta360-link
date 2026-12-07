@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.joaodrp.insta360-link",
   "name": "Insta360 Link",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "João Pereira",
   "license": "MIT",
   "description": "Quick hardware controls for Insta360 Link webcams from the Omarchy bar.",
