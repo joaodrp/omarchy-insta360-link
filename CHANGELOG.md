@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.2...v0.1.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* allow re-engaging Auto Frame after manual zoom ([2b48151](https://github.com/joaodrp/omarchy-insta360-link/commit/2b481511b4ef58df8f8c3ee4859fb4a4bb5d7b83))
+
 ## [0.1.2](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.1...v0.1.2) (2026-12-07)
 
 
