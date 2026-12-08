@@ -124,12 +124,12 @@ Panel {
   readonly property string zoomLabel: formatZoom(zoomValue)
 
   readonly property var modeOptions: [
-    { key: "1", api: "Normal",       cli: "normal",        label: "Normal",     icon: "󰖠" },
-    { key: "2", api: "AutoTracking", cli: "auto-tracking", label: "AI Track",   icon: "󰀄" },
-    { key: "3", api: "DeskView",     cli: "deskview",      label: "DeskView",   icon: "󰍹" },
-    { key: "4", api: "Overhead",     cli: "overhead",      label: "Overhead",   icon: "󰁅" },
-    { key: "5", api: "Whiteboard",   cli: "whiteboard",    label: "Whiteboard", icon: "󰐨" },
-    { key: "6", api: "AutoFraming",  cli: "auto-framing",  label: "Auto Frame", icon: "󰆞" }
+    { key: "1", api: "Normal",       cli: "normal",        label: "Normal",     icon: "󰖠", requiresStream: false },
+    { key: "2", api: "AutoTracking", cli: "auto-tracking", label: "AI Track",   icon: "󰀄", requiresStream: false },
+    { key: "3", api: "DeskView",     cli: "deskview",      label: "DeskView",   icon: "󰍹", requiresStream: true },
+    { key: "4", api: "Overhead",     cli: "overhead",      label: "Overhead",   icon: "󰁅", requiresStream: true },
+    { key: "5", api: "Whiteboard",   cli: "whiteboard",    label: "Whiteboard", icon: "󰐨", requiresStream: true },
+    { key: "6", api: "AutoFraming",  cli: "auto-framing",  label: "Auto Frame", icon: "󰆞", requiresStream: true }
   ]
 
   readonly property var framingOptions: [
@@ -656,7 +656,7 @@ Panel {
   property var _pendingPtz: null
 
   function sendGimbalMove(panDir, panSpeed, tiltDir, tiltSpeed) {
-    if (!root.connected || root.privacyMode || !root.hasGimbal) return
+    if (!root.connected || root.privacyMode || !root.hasGimbal || root.standby) return
     if (panSpeed > 0 || tiltSpeed > 0) root.clearActivePreset()
     var args = [
       "ptz", "move",
@@ -699,6 +699,10 @@ Panel {
   }
 
   function nudgeGimbal(dx, dy) {
+    if (root.standby) {
+      flashBanner("Start a video stream to move gimbal")
+      return
+    }
     // Normal: aim lens (pan -dx, tilt +dy). AI Track: move face in frame (opposite of lens).
     var pDir = root.trackingActive ? dx : -dx
     var tDir = root.trackingActive ? -dy : dy
@@ -724,6 +728,10 @@ Panel {
 
   function setMode(opt) {
     if (!root.connected || root.privacyMode) return
+    if (root.standby && opt.requiresStream) {
+      flashBanner("Start a video stream to use " + opt.label)
+      return
+    }
     if (root.videoMode === opt.api) {
       if (opt.api === "AutoFraming") reengageAutoFraming("Auto Frame reset")
       return
@@ -794,6 +802,10 @@ Panel {
 
   function centerGimbal() {
     if (!root.connected || root.privacyMode || !root.hasGimbal) return
+    if (root.standby) {
+      flashBanner("Start a video stream to move gimbal")
+      return
+    }
     if (root.trackingActive) {
       runCtl(["ptz", "reset-bias"], root.videoMode === "AutoFraming" ? "" : "Framing centered", "ptz:center")
       if (root.videoMode === "AutoFraming") {
@@ -850,7 +862,12 @@ Panel {
   }
 
   function setAudioMode(mode) {
-    if (!root.connected || root.privacyMode || !root.supportsAudioModes || !isValidAudioMode(mode) || root.audioMode === mode) return
+    if (!root.connected || root.privacyMode || !root.supportsAudioModes || !isValidAudioMode(mode)) return
+    if (root.standby) {
+      flashBanner("Start a video stream to change audio mode")
+      return
+    }
+    if (root.audioMode === mode) return
     root.clearActivePreset()
     root.audioMode = mode
     runCtl(["audio", "mode", mode], "Mic: " + mode.replace("-", " "), "audio:mode")
@@ -1105,11 +1122,15 @@ Panel {
 
                 Button {
                   required property var modelData
+                  readonly property bool standbyLocked: root.standby && modelData.requiresStream
                   width: Math.floor((parent.width - parent.columnSpacing * 2) / 3)
                   text: modelData.label
                   iconText: modelData.icon
-                  tooltipText: modelData.label + " (" + modelData.key + ")"
+                  tooltipText: standbyLocked
+                    ? (modelData.label + " · Requires an active video stream")
+                    : (modelData.label + " (" + modelData.key + ")")
                   selected: !root.privacyMode && root.videoMode === modelData.api
+                  opacity: standbyLocked ? 0.45 : 1.0
                   bordered: true
                   foreground: root.fg
                   accent: root.accent
@@ -1195,8 +1216,9 @@ Panel {
                 width: Style.space(104)
                 height: Style.space(104)
                 radius: Style.cornerRadius
+                opacity: root.standby ? 0.45 : 1.0
                 color: Style.normalFillFor(root.fg, root.accent)
-                borderSpec: Border.controlSpec(joyArea.pressed ? "selected" : (joyArea.containsMouse ? "hover-cursor" : "normal"), root.fg, root.accent)
+                borderSpec: Border.controlSpec((!root.standby && joyArea.pressed) ? "selected" : (joyArea.containsMouse ? "hover-cursor" : "normal"), root.fg, root.accent)
 
                 property real normX: 0
                 property real normY: 0
@@ -1277,7 +1299,7 @@ Panel {
                   id: joyThrottle
                   interval: 85
                   repeat: true
-                  running: joyArea.pressed
+                  running: joyArea.pressed && !root.standby
                   onTriggered: joyArea.emitVector()
                 }
 
@@ -1285,7 +1307,7 @@ Panel {
                   id: joyArea
                   anchors.fill: parent
                   hoverEnabled: true
-                  cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                  cursorShape: root.standby ? Qt.ArrowCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
 
                   function updateFromPoint(mx, my) {
                     var cx = joyPad.width / 2
@@ -1310,11 +1332,15 @@ Panel {
                   }
 
                   onPressed: function(mouse) {
+                    if (root.standby) {
+                      root.flashBanner("Start a video stream to move gimbal")
+                      return
+                    }
                     updateFromPoint(mouse.x, mouse.y)
                     emitVector()
                   }
                   onPositionChanged: function(mouse) {
-                    if (!pressed) return
+                    if (!pressed || root.standby) return
                     updateFromPoint(mouse.x, mouse.y)
                   }
                   onReleased: {
@@ -1327,9 +1353,11 @@ Panel {
 
                 PanelToolTip {
                   visible: joyArea.containsMouse && !joyArea.pressed
-                  text: root.trackingActive
-                    ? ("Pan " + (-root.panAngle / 10).toFixed(0) + "° · Tilt " + (root.tiltAngle / 10).toFixed(0) + "° · Drag to shift tracking bias · Double-click to reset")
-                    : ("Pan " + (-root.panAngle / 10).toFixed(0) + "° · Tilt " + (root.tiltAngle / 10).toFixed(0) + "° · Drag to move · Double-click to center")
+                  text: root.standby
+                    ? "Gimbal parked in standby · Start a video stream to move"
+                    : (root.trackingActive
+                      ? ("Pan " + (-root.panAngle / 10).toFixed(0) + "° · Tilt " + (root.tiltAngle / 10).toFixed(0) + "° · Drag to shift tracking bias · Double-click to reset")
+                      : ("Pan " + (-root.panAngle / 10).toFixed(0) + "° · Tilt " + (root.tiltAngle / 10).toFixed(0) + "° · Drag to move · Double-click to center"))
                   fontFamily: root.fontFamily
                 }
               }
@@ -1385,7 +1413,10 @@ Panel {
                   width: parent.width
                   text: root.trackingActive ? "Reset Bias" : "Center Gimbal"
                   iconText: "󰆤"
-                  tooltipText: root.trackingActive ? "Reset AI tracking bias to center (c)" : "Reset gimbal to home (c)"
+                  tooltipText: root.standby
+                    ? "Gimbal parked in standby · Start a video stream to move"
+                    : (root.trackingActive ? "Reset AI tracking bias to center (c)" : "Reset gimbal to home (c)")
+                  opacity: root.standby ? 0.45 : 1.0
                   bordered: true
                   foreground: root.fg
                   accent: root.accent
@@ -1678,8 +1709,11 @@ Panel {
                   required property var modelData
                   width: Math.floor((parent.width - parent.spacing * 3) / 4)
                   text: modelData.label
-                  tooltipText: modelData.tooltip
+                  tooltipText: root.standby
+                    ? (modelData.tooltip + " · Requires an active video stream")
+                    : modelData.tooltip
                   selected: root.audioMode === modelData.value
+                  opacity: root.standby ? 0.45 : 1.0
                   bordered: true
                   foreground: root.fg
                   accent: root.accent
