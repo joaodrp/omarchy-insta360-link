@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.3...v0.1.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* soft-disable stream-only controls in standby ([bd8d4a9](https://github.com/joaodrp/omarchy-insta360-link/commit/bd8d4a95b2b892148578ab4022bdfe49115b5cc9))
+
 ## [0.1.3](https://github.com/joaodrp/omarchy-insta360-link/compare/v0.1.2...v0.1.3) (2026-12-07)
 
 
